@@ -7,7 +7,7 @@
 | latest   | ✅        |
 | < latest | ❌        |
 
-Only the latest release of `fabiocicerchia-co2-grid-meter` receives security fixes.
+Only the latest release of `co2-grid-meter` receives security fixes.
 
 ## Reporting a vulnerability
 
