@@ -4,3 +4,4 @@
 
 .github/workflows/ci.yml        # tests from requirements-dev.lock; no pyproject, so no python tier
 .github/workflows/security.yml  # carries CodeQL for python and JS, which no tier gives it
+.github/dependabot.yml  # removed on purpose: version updates stopped, maintained as-is
