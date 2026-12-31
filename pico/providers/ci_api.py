@@ -6,17 +6,20 @@ request, so unlike v1 this is a real history provider: the curve comes from the
 API instead of being sampled into existence over a week of uptime.
 
 The store on flash is now a cache of day documents, not a measurement record.
-A closed day never changes upstream and is fetched once; only today's document
-is re-read, because it grows an hour at a time.
+A past day is fetched once; today's document is re-read, because it grows an
+hour at a time, and so is yesterday's until its late hours arrive.
 """
 
 import time
 
 from ci_api_parse import (
+    day_incomplete,
     day_starts,
     day_values,
     history_path,
+    hour_path,
     hour_points,
+    hour_value,
     stale_error,
 )
 from utils import (
@@ -102,6 +105,9 @@ class CiApiProvider(EmissionsProvider):
             self._save(code, zone, days, now_utc)
 
         by_hour = _hours_in_window(days, dates, start_utc, end_utc)
+        now_hour = floor_hour_epoch(now_utc)
+        if end_utc >= now_hour and not (by_hour and max(by_hour) >= now_hour):
+            self._fill_trailing_hours(code, zone, by_hour, start_utc, end_utc)
         if not by_hour:
             raise ProviderError("Carbon Intensity API: no measured hours in %s" % (",".join(dates),))
         self._check_freshness(by_hour, end_utc, now_utc)
@@ -125,18 +131,21 @@ class CiApiProvider(EmissionsProvider):
     def _refresh_days(self, code, zone, dates, today):
         """The cached day documents, refreshed where they can be. `(days, changed)`.
 
-        A closed day never changes upstream and is fetched once; today's grows
-        an hour at a time and is re-read. Nothing here is fatal — a day that is
+        A past day is fetched once; today's grows an hour at a time and is
+        re-read, as is an incomplete yesterday. Nothing here is fatal — a day that is
         rate-limited, absent or malformed is skipped, and the window is drawn
         from the days already held.
         """
         days = self._load(code, zone)
         changed = False
+        yesterday = _date_of(iso_z_to_epoch(today + "T00:00:00Z") - DAY_SEC)
         for date in dates:
             if date > today:
                 continue  # not written yet; the future is the overlay's job
-            if date in days and date != today:
-                continue  # a past day never changes again
+            # Yesterday's last read was before its last hours were published, so
+            # it is re-read until complete; older days never change again.
+            if date in days and date != today and not (date == yesterday and day_incomplete(days[date])):
+                continue
             values = self._fetch_day(code, zone, date)
             # Compared, not just assigned: today's document is re-read on every
             # refresh and is usually identical, and a flash write every five
@@ -145,6 +154,17 @@ class CiApiProvider(EmissionsProvider):
                 days[date] = values
                 changed = True
         return days, changed
+
+    def _fill_trailing_hours(self, code, zone, by_hour, start_utc, end_utc):
+        """Fill hours history lacks from /past-hour and /current-hour, which may
+        be estimates; without them a late feed leaves the chart's end empty."""
+        for resource in ("past-hour", "current-hour"):
+            parsed = hour_value(self._get(hour_path(code, resource, zone)))
+            if not parsed:
+                continue
+            hour = floor_hour_epoch(iso_z_to_epoch(parsed[0]))
+            if start_utc <= hour <= end_utc and hour not in by_hour:
+                by_hour[hour] = parsed[1]
 
     def _check_freshness(self, by_hour, end_utc, now_utc):
         """Refuse a present-day window whose newest hour is too old.
@@ -166,6 +186,21 @@ class CiApiProvider(EmissionsProvider):
         of them should fail the whole window, which may already hold days
         enough to draw.
         """
+        document = self._get(history_path(code, date, zone))
+        if document is None:
+            return None
+
+        values, figure = day_values(document)
+        if not values:
+            log("Carbon Intensity API: %s has no usable figure" % date)
+            return None
+        if figure != "consumption_lifecycle":
+            # Expected on zone documents, which carry no consumption arrays.
+            log("Carbon Intensity API: fell back to %s for %s" % (figure, date))
+        return values
+
+    def _get(self, path):
+        """One paced GET of an API path, the decoded document or None."""
         now = int(time.time())
         # Wait out the rate limit rather than skipping the day. Skipping starved
         # the overlay: the current window re-reads today's document on every
@@ -180,24 +215,15 @@ class CiApiProvider(EmissionsProvider):
             now += wait
         type(self)._next_request_after = now + REQUEST_INTERVAL_SEC
 
-        url = CONFIG.providers.ci_api.base_url.rstrip("/") + history_path(code, date, zone)
+        url = CONFIG.providers.ci_api.base_url.rstrip("/") + path
         try:
-            document = http_get_json(url, "Carbon Intensity API")
+            return http_get_json(url, "Carbon Intensity API")
         except Exception as error:
             # 404 is ordinary here: the hourly routes exist only where a
             # provider publishes live generation, and a zone answers only for
             # the runs it appeared in.
-            log("Carbon Intensity API: %s unavailable (%s)" % (date, error))
+            log("Carbon Intensity API: %s unavailable (%s)" % (path, error))
             return None
-
-        values, figure = day_values(document)
-        if not values:
-            log("Carbon Intensity API: %s has no usable figure" % date)
-            return None
-        if figure != "consumption_lifecycle":
-            # Expected on zone documents, which carry no consumption arrays.
-            log("Carbon Intensity API: fell back to %s for %s" % (figure, date))
-        return values
 
     def _store_key(self, code, zone):
         return "%s/%s" % (code, zone) if zone else code

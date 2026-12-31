@@ -27,6 +27,9 @@ day_values = _parse.day_values
 history_path = _parse.history_path
 hour_points = _parse.hour_points
 stale_error = _parse.stale_error
+day_incomplete = _parse.day_incomplete
+hour_path = _parse.hour_path
+hour_value = _parse.hour_value
 
 # 2026-08-27T00:00:00Z, so the arithmetic below reads as clock hours.
 MIDNIGHT = 1_787_788_800
@@ -120,3 +123,31 @@ def test_missed_pipeline_run_is_rejected():
 
 def test_an_empty_window_is_rejected():
     assert stale_error(None, NOW) is not None
+
+
+def test_hour_paths():
+    assert hour_path("it", "past-hour") == "/v2/IT/past-hour"
+    assert hour_path("IT", "current-hour", "sici") == "/v2/IT/SICI/current-hour"
+
+
+def test_an_estimated_hour_fills_the_gap():
+    doc = {"basis": "estimated", "period_start": "2026-12-30T13:00:00Z", "consumption_lifecycle": 384, "direct": 274}
+    assert hour_value(doc) == ("2026-12-30T13:00:00Z", 384.0)
+
+
+def test_a_zone_hour_falls_back_to_lifecycle():
+    doc = {"basis": "measured", "period_start": "2026-12-30T13:00:00Z", "lifecycle": 450}
+    assert hour_value(doc) == ("2026-12-30T13:00:00Z", 450.0)
+
+
+def test_an_annual_hour_or_a_missing_start_is_refused():
+    assert hour_value({"basis": "annual-average", "period_start": "2026-12-30T13:00:00Z", "direct": 300}) is None
+    assert hour_value({"basis": "estimated", "direct": 300}) is None
+    assert hour_value(None) is None
+
+
+def test_a_day_is_incomplete_until_all_24_hours_hold_a_number():
+    assert not day_incomplete([300] * 24)
+    assert day_incomplete([300] * 22)
+    assert day_incomplete([300] * 23 + [None])
+    assert day_incomplete(None)
