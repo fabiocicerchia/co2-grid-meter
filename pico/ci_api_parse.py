@@ -97,6 +97,35 @@ def day_values(document, figures=FIGURES):
     return [], None
 
 
+def hour_path(country_code, resource, zone=""):
+    """Path for `/v2/IT/past-hour` or `/v2/IT/SICI/current-hour`."""
+    code = (country_code or "").strip().upper()
+    area = (zone or "").strip().upper()
+    return "/v2/%s/%s" % ("%s/%s" % (code, area) if area else code, resource)
+
+
+def hour_value(document, figures=FIGURES):
+    """(period_start, value) of a past-hour/current-hour document, or None.
+    Estimated is accepted; an annual average is not, as in day_values."""
+    if not document or document.get("basis") not in ("measured", "estimated"):
+        return None
+    start = document.get("period_start")
+    if not isinstance(start, str):
+        return None
+    for name in figures:
+        value = document.get(name)
+        if not isinstance(value, bool) and isinstance(value, (int, float)):
+            return start, float(value)
+    return None
+
+
+def day_incomplete(values):
+    """True when a cached day is missing any of its 24 hours."""
+    if not isinstance(values, list) or len(values) < DAY_SEC // HOUR_SEC:
+        return True
+    return any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values)
+
+
 def hour_points(values, start_epoch):
     """[(hour_epoch, value)] for the hours that have one.
 

@@ -130,8 +130,10 @@ The API is rate-limited to **1 request per 10s per IP** and asks callers to
 cache what they fetch, so:
 
 - `ci_api_days.json` on flash caches the figure's hourly array per UTC date. A
-  past day never changes upstream and is fetched once; only today's document is
-  re-read, because it grows an hour at a time.
+  past day is fetched once; today's document is re-read, because it grows an
+  hour at a time, and so is yesterday's until the feed's late hours fill it.
+- The end of the `[-48h, now]` window is topped up from `/past-hour` and
+  `/current-hour`, which may be estimates, so a late feed leaves no gap there.
 - Requests are spaced ≥11s apart, so a cold start fills the two windows
   (`[-48h, now]` and the week-shifted overlay) over several refreshes instead
   of walking into 429s. A day that is rate-limited, absent (404) or malformed
